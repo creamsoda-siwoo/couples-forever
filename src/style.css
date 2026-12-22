@@ -191,15 +191,58 @@ textarea { resize: vertical; min-height: 120px; }
 
 .loading { position: fixed; inset: 0; display: grid; place-items: center; background: #ffeef4; font-family: 'Jua'; font-size: 22px; color: var(--pink); z-index: 50; }
 
+/* ───── 공통 보조 ───── */
+html, body { height: 100dvh; overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }
+button { touch-action: manipulation; }
+#hud { user-select: none; -webkit-user-select: none; }
+.mobile-only, .joystick, .help-mobile { display: none; }
+.net-status { position: absolute; top: calc(env(safe-area-inset-top) + 64px); left: 50%; transform: translateX(-50%); font-size: 13px; }
+.chat-box.collapsed { display: none; }
+.joystick { position: absolute; left: calc(env(safe-area-inset-left) + 18px); bottom: calc(env(safe-area-inset-bottom) + 18px); width: 124px; height: 124px; border-radius: 50%; background: rgba(255, 255, 255, .35); border: 2px solid rgba(255, 255, 255, .7); box-shadow: var(--shadow); backdrop-filter: blur(4px); touch-action: none; }
+.joystick .knob { position: absolute; left: 50%; top: 50%; width: 56px; height: 56px; margin: -28px 0 0 -28px; border-radius: 50%; background: linear-gradient(135deg, var(--pink-2), var(--pink)); box-shadow: 0 4px 14px rgba(255, 93, 143, .45); pointer-events: none; }
+.icon-btn.on { background: var(--pink-soft); }
+
+/* ───── 데스크톱이 아닌 작은 화면 ───── */
 @media (max-width: 720px) {
-  .creator-card { grid-template-columns: 1fr; }
-  .creator-preview { min-height: 260px; }
-  .chat-box { width: calc(100vw - 28px); bottom: 70px; }
-  .chat-log { height: 110px; }
+  .creator-card { grid-template-columns: 1fr; border-radius: 0; min-height: 100dvh; }
+  .screen:has(.creator-card) { padding: 0; place-items: stretch; }
+  .creator-preview { min-height: 230px; }
+  .creator-form { max-height: none; padding: 18px 16px calc(env(safe-area-inset-bottom) + 18px); }
+  .row { grid-template-columns: 48px 1fr; }
   .help { display: none; }
-  .emote-bar { bottom: 12px; }
-  .hud-top-right { max-width: 50vw; }
-  .icon-btn { width: 40px; height: 40px; font-size: 17px; }
-  .couple-mini { min-width: 0; }
-  .panel { top: 60px; }
+  .couple-mini { min-width: 0; padding: 8px 12px; }
+  .couple-mini .dday { font-size: 22px; }
+  .panel { top: auto; left: 0; right: 0; bottom: 0; width: 100%; height: 84dvh; border-radius: 22px 22px 0 0; animation: sheetUp .22s ease-out; padding-bottom: env(safe-area-inset-bottom); }
+  .modal-bg { place-items: end center; padding: 0; }
+  .modal { width: 100%; border-radius: 22px 22px 0 0; padding-bottom: calc(env(safe-area-inset-bottom) + 20px); animation: sheetUp .22s ease-out; }
+  .inline-form { flex-wrap: wrap; }
+  .inline-form input[type=date] { width: auto; flex: 1; }
 }
+@keyframes sheetUp { from { transform: translateY(40%); opacity: 0; } }
+
+/* ───── 터치 기기 (휴대폰/태블릿) ───── */
+@media (pointer: coarse) {
+  input, textarea, select { font-size: 16px; } /* iOS 자동 확대 방지 */
+  .mobile-only { display: grid; }
+  .joystick { display: block; }
+  .help-mobile { display: block; position: absolute; left: 50%; transform: translateX(-50%); top: calc(env(safe-area-inset-top) + 110px); font-size: 11px; color: #fff; text-shadow: 0 1px 3px rgba(0, 0, 0, .55); white-space: nowrap; pointer-events: none; animation: fadeOut 1s 8s forwards; }
+  .hud-top-left { top: calc(env(safe-area-inset-top) + 10px); left: calc(env(safe-area-inset-left) + 10px); gap: 6px; max-width: 46vw; }
+  .hud-top-left .pill { font-size: 12px; padding: 6px 10px; }
+  .hud-top-right { top: calc(env(safe-area-inset-top) + 10px); right: calc(env(safe-area-inset-right) + 10px); gap: 6px; max-width: 50vw; }
+  .icon-btn { width: 40px; height: 40px; font-size: 18px; }
+  .emote-bar { left: auto; transform: none; right: calc(env(safe-area-inset-right) + 10px); bottom: calc(env(safe-area-inset-bottom) + 18px); gap: 2px; padding: 4px 6px; }
+  .emote-bar button { font-size: 22px; width: 40px; height: 40px; padding: 0; }
+  .chat-box { left: 10px; right: 10px; width: auto; bottom: calc(env(safe-area-inset-bottom) + 154px); z-index: 2; }
+  .chat-log { height: 130px; font-size: 13px; }
+  .nametag { font-size: 11px; padding: 2px 8px; }
+  .bubble { font-size: 12px; max-width: 160px; }
+  .toasts { top: calc(env(safe-area-inset-top) + 64px); width: calc(100vw - 24px); }
+  .toast { font-size: 13px; }
+  .panel-body { padding: 12px; }
+  .chat-input .btn, .btn.sm { padding: 8px 14px; }
+}
+@media (pointer: coarse) and (max-width: 380px) {
+  .emote-bar button { width: 34px; height: 34px; font-size: 19px; }
+  .joystick { width: 110px; height: 110px; }
+}
+@keyframes fadeOut { to { opacity: 0; } }

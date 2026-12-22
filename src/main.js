@@ -1,6 +1,9 @@
 // 앱 진입점: 화면 전환, 캐릭터 생성, 패널(커플/게시판/접속자/1:1 채팅), 소켓 이벤트
 import * as THREE from 'three';
-import { api, auth } from './api.js';
+import './style.css';
+import { rpc, register, login, logout as signOut, currentSession, supabase } from './api.js';
+import { Net } from './net.js';
+import { enrichCouple } from './couple-math.js';
 import { Avatar, DEFAULT_LOOK } from './avatar.js';
 import { World } from './world.js';
 import { Game } from './game.js';
@@ -24,7 +27,8 @@ function h(tag, attrs = {}, ...children) {
 }
 
 const state = { user: null, character: null, couple: null, requests: [], options: null, players: [] };
-let world, game, socket;
+let world, game, net;
+const isMobile = matchMedia('(pointer: coarse)').matches;
 
 // ───────────────────────── 공통 UI ─────────────────────────
 /** null/false 를 건너뛰고 자식 교체 */
@@ -49,12 +53,8 @@ $('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') clos
 
 const fmtDate = (s) => s.replaceAll('-', '.');
 const dLabel = (n) => (n === 0 ? 'D-DAY' : n > 0 ? `D-${n}` : `D+${-n}`);
-const timeOf = (sqlTime) => {
-  const d = new Date(`${sqlTime.replace(' ', 'T')}Z`);
-  return d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
-};
-const dateOf = (sqlTime) => new Date(`${sqlTime.replace(' ', 'T')}Z`).toLocaleDateString('ko-KR');
-const genderIcon = (g) => (g === 'M' ? '👨' : '👩');
+const timeOf = (t) => new Date(t).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+const dateOf = (t) => new Date(t).toLocaleDateString('ko-KR');const genderIcon = (g) => (g === 'M' ? '👨' : '👩');
 const CAT_NAMES = { free: '자유', love: '연애상담', date: '데이트코스', question: '질문' };
 
 // ───────────────────────── 로그인 ─────────────────────────
@@ -69,8 +69,12 @@ $('#auth-form').addEventListener('submit', async (e) => {
   const f = new FormData(e.target);
   $('#auth-error').textContent = '';
   try {
-    const r = await api(`/${authMode}`, { method: 'POST', body: { username: f.get('username'), password: f.get('password') } });
-    auth.token = r.token;
+    const btn = $('#auth-form button');
+    btn.disabled = true;
+    try {
+      if (authMode === 'register') await register(f.get('username'), f.get('password'));
+      else await login(f.get('username'), f.get('password'));
+    } finally { btn.disabled = false; }
     await boot();
   } catch (err) { $('#auth-error').textContent = err.message; }
 });
@@ -184,10 +188,12 @@ $('#creator-form').addEventListener('submit', async (e) => {
   const f = new FormData(e.target);
   $('#creator-error').textContent = '';
   try {
-    const saved = await api('/character', { method: 'PUT', body: { ...look, nickname: f.get('nickname'), bio: f.get('bio') } });
+    const p = { ...look, nickname: f.get('nickname'), bio: f.get('bio') };
+    delete p.id; delete p.partner; delete p.likes; delete p.likedByMe; delete p.likesMe;
+    const saved = await rpc('cf_save_character', { p });
     const first = !state.character;
     state.character = saved;
-    if (first || !socket) await enterPlaza();
+    if (first || !net) await enterPlaza();
     else { game?.updateMe(saved); show('#hud'); toast('캐릭터를 꾸몄어요! ✨'); }
   } catch (err) { $('#creator-error').textContent = err.message; }
 });
@@ -209,10 +215,15 @@ async function enterPlaza() {
     setInterval(updateEnvPill, 1000);
   }
   updateEnvPill();
-  connectSocket();
+  connectNet();
   renderCoupleMini();
   await loadPlazaHistory();
 }
+
+// 광장에서 애인과 함께 있으면 1분마다 신호 → 두 사람 모두 보내면 호감도 +1 (DB 가 판정)
+setInterval(() => {
+  if (state.couple && game && game.partnerDistance() < 8 && !document.hidden) rpc('cf_together_tick').catch(() => {});
+}, 60_000);
 
 function updateEnvPill() {
   const now = new Date();
@@ -221,40 +232,43 @@ function updateEnvPill() {
   const icon = ds.isNight ? '🌙' : ds.dusk > 0.4 ? '🌇' : '☀️';
   const dateTxt = now.toLocaleDateString('ko-KR', { month: 'long', day: 'numeric', weekday: 'short' });
   const timeTxt = now.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
-  $('#env-pill').textContent = `${SEASONS[s].emoji} ${SEASONS[s].name} · ${dateTxt} ${icon} ${timeTxt}`;
+  $('#env-pill').textContent = innerWidth < 560
+    ? `${SEASONS[s].emoji} ${SEASONS[s].name} ${icon} ${now.getHours()}:${String(now.getMinutes()).padStart(2, '0')}`
+    : `${SEASONS[s].emoji} ${SEASONS[s].name} · ${dateTxt} ${icon} ${timeTxt}`;
   const sp = specialDay(now);
   $('#special-pill').classList.toggle('hidden', !sp);
   if (sp) $('#special-pill').textContent = sp;
 }
 
-function connectSocket() {
-  if (socket) socket.disconnect();
-  socket = io({ auth: { token: auth.token } });
-  if (!game) {
-    game = new Game(world, socket, {
-      onPlayerClick: openProfile,
-      onPlayers: (list) => { state.players = list; $('#online-count').textContent = list.length; if (panel === 'people') renderPeople(); },
-      onEnter: () => $('#plaza-input').focus(),
-      onTogether: () => renderCoupleMini(),
-    });
-  } else {
-    game.socket = socket;
-    game.bindSocket();
-  }
-  bindSocketEvents();
-  socket.on('connect_error', (err) => {
-    if (err.message === 'unauthorized') logout();
-    if (err.message === 'no-character') openCreator(false);
+function connectNet() {
+  net = new Net(state.user.id);
+  game = new Game(world, net, {
+    onPlayerClick: openProfile,
+    onPlayers: (list) => { state.players = list; $('#online-count').textContent = list.length; if (panel === 'people') renderPeople(); },
+    onEnter: () => { openChat(); $('#plaza-input').focus(); },
+    onTogether: () => renderCoupleMini(),
+    onEmote: (type) => {
+      // 애인 옆에서 포옹하면 호감도 +3 (5분에 한 번, DB 가 판정)
+      if (type === 'hug' && state.couple && game.partnerDistance() < 3.2) rpc('cf_hug').catch(() => {});
+    },
   });
+  bindNetEvents();
+  net.connect(state.character);
 }
 
-function bindSocketEvents() {
-  socket.on('chat:plaza', (m) => {
+async function refreshCouple() {
+  state.couple = enrichCouple(await rpc('cf_couple').catch(() => state.couple && null));
+  return state.couple;
+}
+
+function bindNetEvents() {
+  net.on('status', (s) => $('#net-status').classList.toggle('hidden', s === 'online'));
+  net.on('chat:plaza', (m) => {
     appendPlaza(m);
-    game.showBubble(m.fromId, m.body);
+    if (m.fromId) game.showBubble(m.fromId, m.body);
+    else toast(m.body, 'love'); // 시스템 공지 (커플 탄생 등)
   });
-  socket.on('announce', ({ text }) => { appendSys(text); toast(text, 'love'); });
-  socket.on('chat:dm', (m) => {
+  net.on('chat:dm', (m) => {
     const other = m.fromId === state.user.id ? m.toId : m.fromId;
     if (panel === 'dm' && dmWith?.id === other) appendDm(m);
     else if (m.fromId !== state.user.id) {
@@ -263,55 +277,56 @@ function bindSocketEvents() {
     }
     if (panel === 'dm' && !dmWith) renderDmList();
   });
-  socket.on('like', ({ from, mutual }) => {
+  net.on('like', ({ from, mutual }) => {
     toast(mutual ? `💞 ${from.nickname}님과 서로 호감! 커플 신청을 해 보세요` : `💗 ${from.nickname}님이 호감을 보냈어요`, 'love');
   });
-  socket.on('couple:request', (r) => {
+  net.on('couple:request', (r) => {
     state.requests = [r, ...state.requests.filter((x) => x.id !== r.id)];
     $('#couple-dot').classList.remove('hidden');
     showRequestModal(r);
   });
-  socket.on('couple:response', (r) => {
+  net.on('couple:response', (r) => {
     state.requests = state.requests.filter((x) => x.id !== r.request.id);
     if (!r.accepted) toast(`💔 ${r.request.to.nickname}님이 커플 신청을 거절했어요`);
     if (panel === 'couple') renderCouple();
   });
-  socket.on('couple:cancelled', (r) => {
+  net.on('couple:cancelled', (r) => {
     state.requests = state.requests.filter((x) => x.id !== r.id);
     if (panel === 'couple') renderCouple();
   });
-  socket.on('couple:ended', ({ by }) => toast(`💔 ${by}님과의 커플이 해제되었어요`));
-  socket.on('couple:update', ({ summary, reason, gained }) => {
+  net.on('couple:ended', ({ by }) => toast(`💔 ${by}님과의 커플이 해제되었어요`));
+  net.on('couple:update', async ({ reason, gained }) => {
     const before = state.couple;
-    state.couple = summary;
-    if (reason === 'formed') {
+    const summary = await refreshCouple();
+    if (reason === 'formed' && summary) {
       state.requests = [];
+      closeModal();
       toast(`💘 ${summary.partner.nickname}님과 커플이 되었어요! D+1 시작!`, 'love');
-      if (game?.me) game.updateMe({ partner: { id: summary.partner.id, nickname: summary.partner.nickname } });
+      game?.updateMe({ partner: { id: summary.partner.id, nickname: summary.partner.nickname } });
     }
-    if (reason === 'ended' && game?.me) game.updateMe({ partner: null });
+    if (reason === 'ended') game?.updateMe({ partner: null });
     if (gained && summary) {
       const why = { chat: '대화', together: '함께 산책', hug: '포옹', checkin: '출석' }[reason] ?? '';
-      if (reason !== 'chat' || (before && summary.affection % 5 === 0)) toast(`💗 ${why} 호감도 +${gained}`, 'love');
+      if (reason !== 'chat' || summary.affection % 5 === 0) toast(`💗 ${why} 호감도 +${gained}`, 'love');
       if (before && summary.level.level > before.level.level) toast(`🎉 커플 레벨 UP! ${summary.level.emoji} ${summary.level.name}`, 'love');
     }
     renderCoupleMini();
-    if (panel === 'couple') renderCouple();
+    if (panel === 'couple') renderCouple(true);
   });
-  socket.on('post:new', (p) => {
-    if (p.author === state.character?.nickname) return;
+  net.on('post:new', (p) => {
+    if (p.authorId === state.user.id) return;
     if (panel === 'board' && !viewingPost) loadBoard();
     else $('#board-dot').classList.remove('hidden');
     appendSys(`📋 새 글: ${p.title} — ${p.author}`);
   });
-  socket.on('post:comment', ({ postId }) => {
+  net.on('post:comment', ({ postId }) => {
     if (panel === 'board' && viewingPost === postId) openPost(postId, true);
   });
 }
 
 // ───────────────────────── 광장 채팅 ─────────────────────────
 async function loadPlazaHistory() {
-  const msgs = await api('/chat/plaza').catch(() => []);
+  const msgs = await rpc('cf_plaza_history').catch(() => []);
   $('#plaza-log').replaceChildren();
   msgs.forEach(appendPlaza);
   appendSys(`🌸 ${state.character.nickname}님, 광장에 오신 걸 환영해요! 다른 사람을 클릭해 말을 걸어 보세요.`);
@@ -319,6 +334,7 @@ async function loadPlazaHistory() {
 function scrollBottom(el) { el.scrollTop = el.scrollHeight; }
 function appendPlaza(m) {
   const log = $('#plaza-log');
+  if (!m.fromId) { appendSys(m.body); return; }
   log.append(h('div', { class: 'line' },
     h('b', { class: m.fromGender === 'M' ? 'm' : 'f', onclick: () => openProfile(m.fromId) }, m.fromName ?? '?'),
     ` ${m.body}`));
@@ -335,8 +351,8 @@ $('#plaza-form').addEventListener('submit', (e) => {
   const input = $('#plaza-input');
   const body = input.value.trim();
   if (!body) { input.blur(); return; }
-  socket.emit('chat:plaza', body, (r) => { if (r?.error) toast(r.error); });
   input.value = '';
+  rpc('cf_send_message', { p_to: null, p_body: body }).catch((err) => { toast(err.message); input.value = body; });
 });
 $('#plaza-input').addEventListener('keydown', (e) => { if (e.key === 'Escape') e.target.blur(); });
 $$('.emote-bar button').forEach((b) => b.addEventListener('click', () => game?.emote(b.dataset.emote)));
@@ -345,13 +361,13 @@ $$('.emote-bar button').forEach((b) => b.addEventListener('click', () => game?.e
 async function openProfile(id) {
   if (id === state.user.id) { openCreator(true); return; }
   let p;
-  try { p = await api(`/users/${id}`); } catch (e) { toast(e.message); return; }
+  try { p = await rpc('cf_profile', { p_id: id }); } catch (e) { toast(e.message); return; }
   const meChar = state.character;
   const canCouple = !state.couple && !p.partner && meChar && meChar.gender !== p.gender;
   const pendingSent = state.requests.find((r) => r.status === 'pending' && r.from.id === state.user.id && r.to.id === id);
   const likeBtn = h('button', { class: 'btn ghost', onclick: async () => {
     try {
-      const r = await api(`/users/${id}/like`, { method: 'POST' });
+      const r = await rpc('cf_toggle_like', { p_id: id });
       likeBtn.textContent = r.liked ? '💗 호감 보냄' : '🤍 호감 보내기';
       if (r.mutual) toast('💞 서로 호감이에요! 커플 신청을 해 보세요', 'love');
     } catch (e) { toast(e.message); }
@@ -365,7 +381,7 @@ async function openProfile(id) {
     coupleArea = h('div', { style: 'display:grid;gap:8px' }, msg,
       h('button', { class: 'btn primary', onclick: async () => {
         try {
-          const r = await api('/couple/requests', { method: 'POST', body: { toId: id, message: msg.value } });
+          const r = await rpc('cf_request_couple', { p_to: id, p_message: msg.value });
           state.requests.unshift(r);
           toast(`💌 ${p.nickname}님에게 커플 신청을 보냈어요!`, 'love');
           closeModal();
@@ -403,7 +419,7 @@ function showRequestModal(r) {
 }
 async function respond(id, accept) {
   try {
-    await api(`/couple/requests/${id}/respond`, { method: 'POST', body: { accept } });
+    await rpc('cf_respond_request', { p_id: id, p_accept: accept });
     state.requests = state.requests.filter((x) => x.id !== id);
     closeModal();
     if (!accept) toast('신청을 거절했어요');
@@ -429,7 +445,7 @@ function closePanel() { panel = null; dmWith = null; viewingPost = null; $('#pan
 $('#panel-close').addEventListener('click', closePanel);
 $$('[data-panel]').forEach((b) => b.addEventListener('click', () => (panel === b.dataset.panel ? closePanel() : openPanel(b.dataset.panel))));
 $('#edit-char').addEventListener('click', () => openCreator(true));
-$('#logout').addEventListener('click', async () => { await api('/logout', { method: 'POST' }).catch(() => {}); logout(); });
+$('#logout').addEventListener('click', () => logout());
 const body = () => $('#panel-body');
 
 // ── 커플 미니 HUD ──
@@ -449,8 +465,8 @@ function renderCoupleMini() {
 }
 
 // ── 커플 패널 ──
-async function renderCouple() {
-  try { state.couple = await api('/couple'); } catch { /* 무시 */ }
+async function renderCouple(skipFetch = false) {
+  if (!skipFetch) await refreshCouple();
   const c = state.couple;
   if (!c) return renderSingle();
   renderCoupleMini();
@@ -491,7 +507,7 @@ async function renderCouple() {
         : h('p', { class: 'muted' }, '여행, 생일, 콘서트… 함께 기다릴 날을 등록해 보세요.'),
       h('form', { class: 'inline-form', onsubmit: async (e) => {
         e.preventDefault();
-        try { state.couple = await api('/couple/events', { method: 'POST', body: { title: evTitle.value, date: evDate.value } }); renderCouple(); }
+        try { state.couple = enrichCouple(await rpc('cf_add_event', { p_title: evTitle.value, p_date: evDate.value || null })); renderCouple(true); }
         catch (err) { toast(err.message); }
       } }, evTitle, evDate, h('button', { class: 'btn primary sm' }, '추가'))),
 
@@ -500,7 +516,7 @@ async function renderCouple() {
       h('p', { class: 'muted' }, '실제로 사귀기 시작한 날로 바꿀 수 있어요 (사귄 날 = D+1)'),
       h('form', { class: 'inline-form', onsubmit: async (e) => {
         e.preventDefault();
-        try { await api('/couple/start', { method: 'PUT', body: { date: startInput.value } }); toast('처음 만난 날을 바꿨어요'); renderCouple(); }
+        try { state.couple = enrichCouple(await rpc('cf_set_start', { p_date: startInput.value || null })); toast('처음 만난 날을 바꿨어요'); renderCouple(true); renderCoupleMini(); }
         catch (err) { toast(err.message); }
       } }, startInput, h('button', { class: 'btn ghost sm' }, '시작일 변경')),
       h('div', { class: 'btn-row', style: 'margin-top:10px' },
@@ -530,7 +546,7 @@ function renderSingle() {
       sent.length ? h('div', { class: 'list' }, ...sent.map((r) =>
         h('div', { class: 'item' }, h('span', {}, `${r.to.nickname} · 답장 대기 중`),
           h('button', { class: 'btn ghost sm', onclick: async () => {
-            try { await api(`/couple/requests/${r.id}`, { method: 'DELETE' }); state.requests = state.requests.filter((x) => x.id !== r.id); renderSingle(); }
+            try { await rpc('cf_cancel_request', { p_id: r.id }); state.requests = state.requests.filter((x) => x.id !== r.id); renderSingle(); }
             catch (e) { toast(e.message); }
           } }, '취소'))))
         : h('p', { class: 'muted' }, '보낸 신청이 없어요.')),
@@ -539,12 +555,12 @@ function renderSingle() {
 
 async function checkin() {
   try {
-    const r = await api('/couple/checkin', { method: 'POST' });
+    const r = await rpc('cf_checkin');
     if (r.bothToday) toast('💞 둘 다 출석! 보너스 호감도!', 'love');
   } catch (e) { toast(e.message); }
 }
 async function delEvent(id) {
-  try { state.couple = await api(`/couple/events/${id}`, { method: 'DELETE' }); renderCouple(); } catch (e) { toast(e.message); }
+  try { state.couple = enrichCouple(await rpc('cf_delete_event', { p_id: id })); renderCouple(true); } catch (e) { toast(e.message); }
 }
 function confirmBreakup() {
   openModal(
@@ -553,7 +569,7 @@ function confirmBreakup() {
     h('div', { class: 'btn-row' },
       h('button', { class: 'btn ghost', onclick: closeModal }, '아니요'),
       h('button', { class: 'btn danger', onclick: async () => {
-        try { await api('/couple', { method: 'DELETE' }); closeModal(); state.couple = null; renderCouple(); } catch (e) { toast(e.message); }
+        try { await rpc('cf_break_up'); closeModal(); state.couple = null; renderCouple(true); renderCoupleMini(); } catch (e) { toast(e.message); }
       } }, '헤어지기')),
   );
 }
@@ -573,7 +589,7 @@ function renderPeople() {
 
 // ── 1:1 채팅 ──
 async function renderDmList() {
-  const list = await api('/chat/conversations').catch(() => []);
+  const list = await rpc('cf_conversations').catch(() => []);
   if (panel !== 'dm' || dmWith) return;
   fill(body(), 
     h('p', { class: 'muted' }, '광장에서 사람을 클릭하거나 아래 대화를 골라 주세요.'),
@@ -599,11 +615,11 @@ async function openDm(user) {
       e.preventDefault();
       const text = input.value.trim();
       if (!text) return;
-      socket.emit('chat:dm', { to: user.id, body: text }, (r) => { if (r?.error) toast(r.error); });
       input.value = '';
+      rpc('cf_send_message', { p_to: user.id, p_body: text }).catch((err) => { toast(err.message); input.value = text; });
     } }, input, h('button', { class: 'btn primary sm' }, '전송')),
   );
-  const msgs = await api(`/chat/dm/${user.id}`).catch(() => []);
+  const msgs = await rpc('cf_dm_history', { p_other: user.id }).catch(() => []);
   if (dmWith?.id !== user.id) return;
   msgs.forEach(appendDm);
   input.focus();
@@ -620,7 +636,7 @@ let boardQuery = { category: '', page: 1, q: '' };
 async function loadBoard() {
   viewingPost = null;
   let data;
-  try { data = await api(`/posts?${new URLSearchParams(boardQuery)}`); } catch (e) { toast(e.message); return; }
+  try { data = await rpc('cf_list_posts', { p_category: boardQuery.category || null, p_page: boardQuery.page, p_q: boardQuery.q || null }); } catch (e) { toast(e.message); return; }
   if (panel !== 'board' || viewingPost) return;
   const search = h('input', { placeholder: '검색', value: boardQuery.q });
   fill(body(), 
@@ -654,7 +670,7 @@ function writePost() {
     h('form', { style: 'display:grid;gap:8px', onsubmit: async (e) => {
       e.preventDefault();
       try {
-        const p = await api('/posts', { method: 'POST', body: { category: cat.value, title: title.value, body: text.value } });
+        const p = await rpc('cf_create_post', { p_category: cat.value, p_title: title.value, p_body: text.value });
         toast('글을 올렸어요 ✏️');
         openPost(p.id);
       } catch (err) { toast(err.message); }
@@ -666,11 +682,11 @@ function writePost() {
 async function openPost(id, keepScroll = false) {
   viewingPost = id;
   let p;
-  try { p = await api(`/posts/${id}`); } catch (e) { toast(e.message); loadBoard(); return; }
+  try { p = await rpc('cf_get_post', { p_id: id }); } catch (e) { toast(e.message); loadBoard(); return; }
   if (panel !== 'board' || viewingPost !== id) return;
   const scroll = body().scrollTop;
   const likeBtn = h('button', { class: 'btn ghost sm', onclick: async () => {
-    try { const r = await api(`/posts/${id}/like`, { method: 'POST' }); likeBtn.textContent = `${r.liked ? '❤️' : '🤍'} ${r.likes}`; } catch (e) { toast(e.message); }
+    try { const r = await rpc('cf_toggle_post_like', { p_id: id }); likeBtn.textContent = `${r.liked ? '❤️' : '🤍'} ${r.likes}`; } catch (e) { toast(e.message); }
   } }, `${p.likedByMe ? '❤️' : '🤍'} ${p.likes}`);
   const cInput = h('input', { placeholder: '댓글을 남겨 주세요', maxlength: 500 });
   const mine = p.authorId === state.user.id;
@@ -683,7 +699,7 @@ async function openPost(id, keepScroll = false) {
       h('div', { class: 'body' }, p.body),
       h('div', { class: 'btn-row', style: 'margin-top:12px' }, likeBtn,
         mine ? h('button', { class: 'btn danger sm', onclick: async () => {
-          try { await api(`/posts/${id}`, { method: 'DELETE' }); toast('글을 삭제했어요'); loadBoard(); } catch (e) { toast(e.message); }
+          try { await rpc('cf_delete_post', { p_id: id }); toast('글을 삭제했어요'); loadBoard(); } catch (e) { toast(e.message); }
         } }, '삭제') : null)),
     h('div', { class: 'section' },
       h('h4', {}, `💬 댓글 ${p.commentList.length}`),
@@ -691,12 +707,12 @@ async function openPost(id, keepScroll = false) {
         h('b', {}, `${genderIcon(c.authorGender)} ${c.author ?? '?'}`), ' ',
         h('span', { class: 'muted' }, timeOf(c.createdAt)),
         c.authorId === state.user.id ? h('button', { class: 'icon-btn sm', style: 'float:right', onclick: async () => {
-          try { await api(`/comments/${c.id}`, { method: 'DELETE' }); openPost(id, true); } catch (e) { toast(e.message); }
+          try { await rpc('cf_delete_comment', { p_id: c.id }); openPost(id, true); } catch (e) { toast(e.message); }
         } }, '✕') : null,
         h('p', {}, c.body)))),
       h('form', { class: 'inline-form', onsubmit: async (e) => {
         e.preventDefault();
-        try { await api(`/posts/${id}/comments`, { method: 'POST', body: { body: cInput.value } }); openPost(id, true); }
+        try { await rpc('cf_add_comment', { p_post: id, p_body: cInput.value }); openPost(id, true); }
         catch (err) { toast(err.message); }
       } }, cInput, h('button', { class: 'btn primary sm' }, '등록'))),
   );
@@ -704,22 +720,28 @@ async function openPost(id, keepScroll = false) {
 }
 
 // ───────────────────────── 시작 ─────────────────────────
-function logout() {
-  auth.token = null;
-  socket?.disconnect();
-  socket = null;
-  closePanel();
+async function logout() {
+  await net?.disconnect().catch(() => {});
+  await signOut().catch(() => {});
   location.reload();
 }
 
+// ───────────────────────── 모바일: 채팅창 접기/펼치기 ─────────────────────────
+function openChat() { $('#chat-box').classList.remove('collapsed'); $('#chat-toggle').classList.add('on'); }
+function closeChat() { $('#chat-box').classList.add('collapsed'); $('#chat-toggle').classList.remove('on'); }
+$('#chat-toggle').addEventListener('click', () => ($('#chat-box').classList.contains('collapsed') ? openChat() : closeChat()));
+if (isMobile) closeChat();
+
 async function boot() {
+  const session = await currentSession();
   $('#loading').classList.add('hidden');
-  if (!auth.token) { show('#auth-screen'); return; }
+  if (!session) { show('#auth-screen'); return; }
   try {
-    const me = await api('/me');
-    Object.assign(state, { user: me.user, character: me.character, couple: me.couple, requests: me.requests, options: me.options });
-  } catch {
-    auth.token = null;
+    const me = await rpc('cf_me');
+    Object.assign(state, { user: me.user, character: me.character, couple: enrichCouple(me.couple), requests: me.requests });
+  } catch (e) {
+    console.error(e);
+    await signOut().catch(() => {});
     show('#auth-screen');
     return;
   }
@@ -728,5 +750,10 @@ async function boot() {
   const incoming = state.requests.find((r) => r.to.id === state.user.id);
   if (incoming) { $('#couple-dot').classList.remove('hidden'); showRequestModal(incoming); }
 }
+
+// 다른 탭에서 로그아웃하면 이 탭도 정리
+supabase.auth.onAuthStateChange((event) => {
+  if (event === 'SIGNED_OUT' && state.user) location.reload();
+});
 
 boot();

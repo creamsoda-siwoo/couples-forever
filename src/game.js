@@ -28,9 +28,9 @@ function updateLabel(el, p, isMe, myPartnerId) {
 }
 
 export class Game {
-  constructor(world, socket, handlers = {}) {
+  constructor(world, net, handlers = {}) {
     this.world = world;
-    this.socket = socket;
+    this.net = net;
     this.handlers = handlers;
     this.players = new Map(); // id → {avatar, data, label, target:{x,z,ry}, moving}
     this.me = null;
@@ -41,6 +41,7 @@ export class Game {
     this.lastSentState = '';
     this.raycaster = new THREE.Raycaster();
     this.together = false;
+    this.joy = { x: 0, y: 0, active: false }; // 모바일 가상 조이스틱
 
     // 클릭 지점 표시
     this.marker = new THREE.Mesh(new THREE.RingGeometry(0.35, 0.5, 24), new THREE.MeshBasicMaterial({ color: '#ff5d8f', transparent: true, opacity: 0.8 }));
@@ -49,14 +50,15 @@ export class Game {
     world.scene.add(this.marker);
 
     this.bindInput();
-    this.bindSocket();
+    this.bindJoystick();
+    this.bindNet();
   }
 
   get myPartnerId() { return this.me?.data.partner?.id ?? null; }
 
-  // ───────── 소켓 ─────────
-  bindSocket() {
-    const s = this.socket;
+  // ───────── 실시간 ─────────
+  bindNet() {
+    const s = this.net;
     s.on('init', ({ me, players }) => {
       for (const id of [...this.players.keys()]) this.removePlayer(id);
       this.me = this.addPlayer(me, true);
@@ -76,9 +78,10 @@ export class Game {
       if (!data) return;
       const p = this.players.get(data.id);
       if (!p) return;
+      if (p.isMe) data = { ...data, x: undefined, z: undefined, ry: undefined };
       const lookChanged = ['gender', 'skin', 'hair_style', 'hair_color', 'top_color', 'bottom_color', 'accessory']
         .some((k) => p.data[k] !== data[k]);
-      p.data = { ...p.data, ...data };
+      p.data = { ...p.data, ...Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined)) };
       if (lookChanged) p.avatar.build(data);
       this.refreshLabels();
       this.handlers.onPlayers?.(this.playerList());
@@ -117,12 +120,11 @@ export class Game {
     for (const p of this.players.values()) updateLabel(p.label.element, p.data, p.isMe, this.myPartnerId);
   }
 
-  /** 내 정보(캐릭터/커플)가 바뀌었을 때 */
+  /** 내 정보(캐릭터/커플)가 바뀌었을 때 — 다른 사람들에게도 전파 */
   updateMe(data) {
     if (!this.me) return;
-    this.me.data = { ...this.me.data, ...data };
-    this.me.avatar.build(this.me.data);
-    this.refreshLabels();
+    const pos = this.me.avatar.group.position;
+    this.net.updateMe({ ...data, x: pos.x, z: pos.z, ry: this.me.avatar.group.rotation.y });
   }
 
   // ───────── 말풍선 / 이모트 ─────────
@@ -154,7 +156,15 @@ export class Game {
   }
 
   emote(type) {
-    this.socket.emit('emote', type);
+    this.net.emote(type);
+    this.handlers.onEmote?.(type);
+  }
+
+  /** 애인과의 거리 (없으면 Infinity) */
+  partnerDistance() {
+    const partner = this.myPartnerId && this.players.get(this.myPartnerId);
+    if (!partner || !this.me) return Infinity;
+    return partner.avatar.group.position.distanceTo(this.me.avatar.group.position);
   }
 
   /** 특정 플레이어에게 걸어가기 */
@@ -187,11 +197,29 @@ export class Game {
 
     const el = this.world.renderer.domElement;
     let down = null;
+    const touches = new Map(); // 두 손가락 핀치 줌
+    let pinch = null;
     el.addEventListener('pointerdown', (e) => {
+      touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (touches.size === 2) {
+        const [a, b] = [...touches.values()];
+        pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), dist: this.cam.dist };
+        down = null;
+        return;
+      }
       down = { x: e.clientX, y: e.clientY, yaw: this.cam.yaw, pitch: this.cam.pitch, moved: false, id: e.pointerId };
       el.setPointerCapture(e.pointerId);
     });
+    const lift = (e) => { touches.delete(e.pointerId); if (touches.size < 2) pinch = null; };
+    el.addEventListener('pointercancel', (e) => { lift(e); down = null; });
     el.addEventListener('pointermove', (e) => {
+      if (touches.has(e.pointerId)) touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pinch && touches.size === 2) {
+        const [a, b] = [...touches.values()];
+        const d = Math.hypot(a.x - b.x, a.y - b.y);
+        this.cam.dist = THREE.MathUtils.clamp(pinch.dist * (pinch.d / Math.max(20, d)), 5, 32);
+        return;
+      }
       if (!down || down.id !== e.pointerId) return;
       const dx = e.clientX - down.x, dy = e.clientY - down.y;
       if (Math.hypot(dx, dy) > 6) down.moved = true;
@@ -201,13 +229,43 @@ export class Game {
       }
     });
     el.addEventListener('pointerup', (e) => {
-      if (down && !down.moved) this.handleClick(e);
-      down = null;
+      lift(e);
+      if (down && down.id === e.pointerId && !down.moved) this.handleClick(e);
+      if (down?.id === e.pointerId) down = null;
     });
     el.addEventListener('wheel', (e) => {
       this.cam.dist = THREE.MathUtils.clamp(this.cam.dist + e.deltaY * 0.01, 5, 32);
       e.preventDefault();
     }, { passive: false });
+  }
+
+  /** 모바일 가상 조이스틱 (#joystick 요소) */
+  bindJoystick() {
+    const base = document.getElementById('joystick');
+    if (!base) return;
+    const knob = base.querySelector('.knob');
+    let id = null;
+    const R = 46;
+    const set = (e) => {
+      const r = base.getBoundingClientRect();
+      let dx = e.clientX - (r.left + r.width / 2);
+      let dy = e.clientY - (r.top + r.height / 2);
+      const d = Math.hypot(dx, dy);
+      if (d > R) { dx *= R / d; dy *= R / d; }
+      knob.style.transform = `translate(${dx}px, ${dy}px)`;
+      this.joy = { x: dx / R, y: dy / R, active: true };
+      this.moveTarget = null;
+      this.marker.visible = false;
+    };
+    const reset = () => {
+      id = null;
+      knob.style.transform = '';
+      this.joy = { x: 0, y: 0, active: false };
+    };
+    base.addEventListener('pointerdown', (e) => { id = e.pointerId; base.setPointerCapture(id); set(e); e.preventDefault(); });
+    base.addEventListener('pointermove', (e) => { if (e.pointerId === id) set(e); });
+    base.addEventListener('pointerup', reset);
+    base.addEventListener('pointercancel', reset);
   }
 
   handleClick(e) {
@@ -245,6 +303,11 @@ export class Game {
     if (this.keys.has('s') || this.keys.has('arrowdown')) iz += 1;
     if (this.keys.has('a') || this.keys.has('arrowleft')) ix -= 1;
     if (this.keys.has('d') || this.keys.has('arrowright')) ix += 1;
+    let speedK = 1;
+    if (this.joy.active && Math.hypot(this.joy.x, this.joy.y) > 0.15) {
+      ix = this.joy.x; iz = this.joy.y;
+      speedK = Math.min(1, Math.hypot(ix, iz));
+    }
     let dir = null;
     if (ix || iz) {
       const sin = Math.sin(this.cam.yaw), cos = Math.cos(this.cam.yaw);
@@ -257,7 +320,7 @@ export class Game {
     }
     const moving = !!dir;
     if (dir) {
-      pos.addScaledVector(dir, SPEED * dt);
+      pos.addScaledVector(dir, SPEED * speedK * dt);
       const want = Math.atan2(dir.x, dir.z);
       let diff = want - me.avatar.group.rotation.y;
       diff = Math.atan2(Math.sin(diff), Math.cos(diff));
@@ -272,7 +335,7 @@ export class Game {
     const now = performance.now();
     const state = `${pos.x.toFixed(2)},${pos.z.toFixed(2)},${me.avatar.group.rotation.y.toFixed(2)},${moving}`;
     if (now - this.lastSent > 100 && state !== this.lastSentState) {
-      this.socket.volatile.emit('move', { x: pos.x, z: pos.z, ry: me.avatar.group.rotation.y, moving });
+      this.net.move(pos.x, pos.z, me.avatar.group.rotation.y, moving);
       this.lastSent = now;
       this.lastSentState = state;
     }

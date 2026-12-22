@@ -4,6 +4,8 @@ import { CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
 import { seasonOf, hourOf, dayState, isChristmasSeason } from './season.js';
 
 export const PLAZA_RADIUS = 58;
+// 휴대폰/태블릿은 가볍게 렌더링
+export const IS_MOBILE = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
 
 // ───────── 계절별 팔레트 ─────────
 const PALETTE = {
@@ -78,8 +80,8 @@ const std = (color, o = {}) => new THREE.MeshStandardMaterial({ color, roughness
 export class World {
   constructor(container) {
     this.container = container;
-    this.renderer = new THREE.WebGLRenderer({ antialias: true });
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    this.renderer = new THREE.WebGLRenderer({ antialias: !IS_MOBILE, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, IS_MOBILE ? 1.5 : 2));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -112,6 +114,8 @@ export class World {
 
     this.resize();
     addEventListener('resize', () => this.resize());
+    // 모바일 주소창이 접히거나 화면이 회전할 때
+    window.visualViewport?.addEventListener('resize', () => this.resize());
     this.refreshEnvironment(true);
   }
 
@@ -129,7 +133,7 @@ export class World {
     this.scene.add(this.hemi);
     this.sun = new THREE.DirectionalLight('#fff4e0', 2.2);
     this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(2048, 2048);
+    this.sun.shadow.mapSize.setScalar(IS_MOBILE ? 1024 : 2048);
     const sc = this.sun.shadow.camera;
     sc.left = sc.bottom = -40; sc.right = sc.top = 40; sc.near = 1; sc.far = 220;
     this.sun.shadow.bias = -0.0005;
@@ -573,7 +577,7 @@ export class World {
 
   // ───────── 날리는 파티클 (꽃잎/반딧불/낙엽/눈) ─────────
   buildParticles() {
-    const n = 1400;
+    const n = IS_MOBILE ? 600 : 1400;
     const g = new THREE.BufferGeometry();
     this.pData = { n, pos: new Float32Array(n * 3), seed: new Float32Array(n), area: 70 };
     for (let i = 0; i < n; i++) {
