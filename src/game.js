@@ -4,7 +4,7 @@ import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 import { Avatar } from './avatar.js';
 
 const SPEED = 6.5;
-const EMOTE_ICON = { wave: '👋', heart: '💖', hug: '🤗', dance: '💃', laugh: '😆' };
+const EMOTE_ICON = { wave: '👋', heart: '💖', hug: '🤗', dance: '💃', laugh: '😆', firework: '🎆' };
 
 function makeLabel(p, isMe, partnerId) {
   const el = document.createElement('div');
@@ -42,6 +42,9 @@ export class Game {
     this.raycaster = new THREE.Raycaster();
     this.together = false;
     this.joy = { x: 0, y: 0, active: false }; // 모바일 가상 조이스틱
+    this.seat = null; // 앉아 있는 벤치 자리
+    this.pendingSeat = null; // 걸어가서 앉을 자리
+    this.coupleFxT = 0;
 
     // 클릭 지점 표시
     this.marker = new THREE.Mesh(new THREE.RingGeometry(0.35, 0.5, 24), new THREE.MeshBasicMaterial({ color: '#ff5d8f', transparent: true, opacity: 0.8 }));
@@ -55,6 +58,7 @@ export class Game {
   }
 
   get myPartnerId() { return this.me?.data.partner?.id ?? null; }
+  get myPos() { return this.me?.avatar.group.position ?? null; }
 
   // ───────── 실시간 ─────────
   bindNet() {
@@ -73,6 +77,7 @@ export class Game {
       if (!p || p === this.me) return;
       p.target = { x: m.x, z: m.z, ry: m.ry };
       p.moving = m.moving;
+      p.sit = !!m.sit;
     });
     s.on('player:update', (data) => {
       if (!data) return;
@@ -102,7 +107,7 @@ export class Game {
     const label = makeLabel(data, isMe, this.me?.data.partner?.id);
     avatar.group.add(label);
     this.world.scene.add(avatar.group);
-    const p = { avatar, data, label, target: { x: data.x, z: data.z, ry: data.ry || 0 }, moving: !!data.moving, isMe };
+    const p = { avatar, data, label, target: { x: data.x, z: data.z, ry: data.ry || 0 }, moving: !!data.moving, sit: !!data.sit, isMe };
     this.players.set(data.id, p);
     return p;
   }
@@ -146,6 +151,9 @@ export class Game {
     const p = this.players.get(id);
     if (!p) return;
     p.avatar.playEmote(type);
+    const pos = p.avatar.group.position;
+    if (type === 'firework') this.world.spawnFirework(pos.x, pos.z);
+    if (type === 'heart') for (let i = 0; i < 5; i++) setTimeout(() => this.world.spawnHeart(pos.x, 2.4, pos.z), i * 140);
     const el = document.createElement('div');
     el.className = 'emote-pop';
     el.textContent = EMOTE_ICON[type] ?? '✨';
@@ -188,7 +196,7 @@ export class Game {
         this.moveTarget = null;
         e.preventDefault();
       }
-      const em = { 1: 'wave', 2: 'heart', 3: 'hug', 4: 'dance', 5: 'laugh' }[e.key];
+      const em = { 1: 'wave', 2: 'heart', 3: 'hug', 4: 'dance', 5: 'laugh', 6: 'firework' }[e.key];
       if (em) this.emote(em);
       if (e.key === 'Enter') this.handlers.onEnter?.();
     });
@@ -280,7 +288,14 @@ export class Game {
       while (o && o.userData.playerId === undefined) o = o.parent;
       if (o) { this.handlers.onPlayerClick?.(o.userData.playerId); return; }
     }
-    // 2) 바닥 클릭 → 그 곳으로 이동
+    // 2) 벤치 클릭 → 걸어가서 앉기
+    const bh = this.raycaster.intersectObjects(this.world.benchGroups, true)[0];
+    if (bh) {
+      let o = bh.object;
+      while (o && o.userData.bench === undefined) o = o.parent;
+      if (o) { this.sitOn(o.userData.bench); return; }
+    }
+    // 3) 바닥 클릭 → 그 곳으로 이동
     const grounds = [];
     this.world.scene.traverse((o) => { if (o.name === 'ground') grounds.push(o); });
     const g = this.raycaster.intersectObjects(grounds, false)[0];
@@ -289,6 +304,40 @@ export class Game {
       this.marker.position.set(g.point.x, 0.05, g.point.z);
       this.marker.visible = true;
     }
+  }
+
+  // ───────── 벤치 ─────────
+  seatTaken(seat) {
+    for (const p of this.players.values()) {
+      if (p.isMe || !p.sit) continue;
+      if (Math.hypot(p.target.x - seat.x, p.target.z - seat.z) < 0.35) return true;
+    }
+    return false;
+  }
+
+  sitOn(benchIndex) {
+    if (!this.me) return;
+    const pos = this.me.avatar.group.position;
+    const free = this.world.benchSeats
+      .filter((s) => s.bench === benchIndex && !this.seatTaken(s))
+      .sort((a, b) => Math.hypot(a.x - pos.x, a.z - pos.z) - Math.hypot(b.x - pos.x, b.z - pos.z));
+    if (!free.length) { this.handlers.onToast?.('자리가 꽉 찼어요 🪑'); return; }
+    const seat = free[0];
+    const front = { x: seat.x + Math.sin(seat.ry) * 1.9, z: seat.z + Math.cos(seat.ry) * 1.9 };
+    this.seat = null;
+    if (Math.hypot(front.x - pos.x, front.z - pos.z) < 0.6) { this.seat = seat; return; }
+    this.pendingSeat = seat;
+    this.moveTarget = new THREE.Vector3(front.x, 0, front.z);
+    this.marker.position.set(front.x, 0.05, front.z);
+    this.marker.visible = true;
+  }
+
+  standUp() {
+    if (!this.seat) return;
+    const s = this.seat;
+    const pos = this.me.avatar.group.position;
+    pos.set(s.x + Math.sin(s.ry) * 1.9, 0, s.z + Math.cos(s.ry) * 1.9);
+    this.seat = null;
   }
 
   // ───────── 매 프레임 ─────────
@@ -308,6 +357,7 @@ export class Game {
       ix = this.joy.x; iz = this.joy.y;
       speedK = Math.min(1, Math.hypot(ix, iz));
     }
+    if ((ix || iz) && (this.seat || this.pendingSeat)) { this.pendingSeat = null; this.standUp(); }
     let dir = null;
     if (ix || iz) {
       const sin = Math.sin(this.cam.yaw), cos = Math.cos(this.cam.yaw);
@@ -315,7 +365,17 @@ export class Game {
       dir = new THREE.Vector3(ix * cos + iz * sin, 0, -ix * sin + iz * cos).normalize();
     } else if (this.moveTarget) {
       const d = this.moveTarget.clone().sub(pos).setY(0);
-      if (d.length() < 0.25) { this.moveTarget = null; this.marker.visible = false; }
+      if (d.length() < 0.25) {
+        this.moveTarget = null; this.marker.visible = false;
+        if (this.pendingSeat) {
+          const ps = this.pendingSeat;
+          this.pendingSeat = null;
+          // 그새 누가 앉았으면 같은 벤치의 빈 자리로
+          this.seat = !this.seatTaken(ps) ? ps
+            : this.world.benchSeats.find((x) => x.bench === ps.bench && !this.seatTaken(x)) ?? null;
+          if (!this.seat) this.handlers.onToast?.('자리가 꽉 찼어요 🪑');
+        }
+      }
       else dir = d.normalize();
     }
     const moving = !!dir;
@@ -326,16 +386,22 @@ export class Game {
       diff = Math.atan2(Math.sin(diff), Math.cos(diff));
       me.avatar.group.rotation.y += diff * Math.min(1, dt * 12);
     }
-    this.world.resolveCollision(pos);
+    if (this.seat) {
+      pos.set(this.seat.x, 0, this.seat.z);
+      me.avatar.group.rotation.y = this.seat.ry;
+    } else {
+      this.world.resolveCollision(pos);
+    }
+    me.avatar.sitting = !!this.seat;
     me.avatar.update(dt, moving);
     me.moving = moving;
     this.marker.material.opacity = 0.5 + Math.sin(performance.now() / 150) * 0.3;
 
     // 서버로 위치 전송 (최대 10Hz, 변화 있을 때만)
     const now = performance.now();
-    const state = `${pos.x.toFixed(2)},${pos.z.toFixed(2)},${me.avatar.group.rotation.y.toFixed(2)},${moving}`;
+    const state = `${pos.x.toFixed(2)},${pos.z.toFixed(2)},${me.avatar.group.rotation.y.toFixed(2)},${moving},${!!this.seat}`;
     if (now - this.lastSent > 100 && state !== this.lastSentState) {
-      this.net.move(pos.x, pos.z, me.avatar.group.rotation.y, moving);
+      this.net.move(pos.x, pos.z, me.avatar.group.rotation.y, moving, !!this.seat);
       this.lastSent = now;
       this.lastSentState = state;
     }
@@ -350,7 +416,26 @@ export class Game {
       let diff = p.target.ry - g.rotation.y;
       diff = Math.atan2(Math.sin(diff), Math.cos(diff));
       g.rotation.y += diff * k;
+      p.avatar.sitting = p.sit;
       p.avatar.update(dt, p.moving);
+    }
+
+    // 💕 커플이 가까이 있으면 하트가 몽글몽글 (나란히 앉으면 더 많이)
+    this.coupleFxT -= dt;
+    if (this.coupleFxT <= 0) {
+      this.coupleFxT = 0.45;
+      for (const p of this.players.values()) {
+        const pid = p.data.partner?.id;
+        if (!pid || p.data.id > pid) continue;
+        const q = this.players.get(pid);
+        if (!q) continue;
+        const a = p.avatar.group.position, b = q.avatar.group.position;
+        const d = a.distanceTo(b);
+        const bothSit = p.avatar.sitting && q.avatar.sitting;
+        if (d < 3 && (bothSit || Math.random() < 0.55)) {
+          this.world.spawnHeart((a.x + b.x) / 2, bothSit ? 1.9 : 2.5, (a.z + b.z) / 2, Math.random() < 0.5 ? '#ff5d8f' : '#ff9ec0', bothSit ? 0.55 : 0.4);
+        }
+      }
     }
 
     // 애인과 가까이 있는지

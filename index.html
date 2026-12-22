@@ -72,6 +72,7 @@
     <div class="hud-top-left">
       <div class="pill env" id="env-pill"></div>
       <div class="pill special hidden" id="special-pill"></div>
+      <button class="pill heart-pill" id="heart-pill" title="황금 하트 — 눌러서 오늘의 하트왕 보기">💗 0</button>
       <div class="couple-mini hidden" id="couple-mini"></div>
     </div>
     <div class="hud-top-right">
@@ -80,12 +81,15 @@
       <button class="icon-btn" data-panel="people" title="접속자">👥<b id="online-count">0</b></button>
       <button class="icon-btn" data-panel="dm" title="1:1 채팅">💌<span class="dot hidden" id="dm-dot"></span></button>
       <button class="icon-btn mobile-only" id="chat-toggle" title="광장 채팅">💬</button>
+      <button class="icon-btn" id="photo-btn" title="사진 찍기">📸</button>
       <button class="icon-btn" id="edit-char" title="캐릭터 수정">🎨</button>
       <button class="icon-btn" id="logout" title="로그아웃">🚪</button>
     </div>
 
     <div class="pill net-status hidden" id="net-status">📡 연결 중…</div>
     <div class="joystick" id="joystick"><div class="knob"></div></div>
+    <button class="wish-btn hidden" id="wish-btn">🪙 분수에 소원 빌기</button>
+    <div class="flash" id="flash"></div>
     <div class="chat-box" id="chat-box">
       <div class="chat-log" id="plaza-log"></div>
       <form class="chat-input" id="plaza-form">
@@ -100,9 +104,10 @@
       <button data-emote="hug" title="3 — 애인 옆에서 하면 호감도 UP">🤗</button>
       <button data-emote="dance" title="4">💃</button>
       <button data-emote="laugh" title="5">😆</button>
+      <button data-emote="firework" title="6 — 폭죽">🎆</button>
     </div>
-    <div class="help">WASD/방향키 이동 · 바닥 클릭 이동 · 드래그 회전 · 휠 줌 · 사람 클릭 = 프로필</div>
-    <div class="help-mobile">왼쪽 스틱으로 이동 · 화면 드래그로 회전 · 두 손가락으로 줌 · 사람 탭 = 프로필</div>
+    <div class="help">WASD/방향키 이동 · 바닥 클릭 이동 · 드래그 회전 · 휠 줌 · 사람 클릭 = 프로필 · 벤치 클릭 = 앉기 · 💗 황금 하트를 주워 보세요</div>
+    <div class="help-mobile">스틱 이동 · 드래그 회전 · 두 손가락 줌 · 사람 탭 = 프로필 · 벤치 탭 = 앉기</div>
 
     <!-- 사이드 패널 -->
     <aside class="panel hidden" id="panel">

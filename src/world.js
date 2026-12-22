@@ -47,14 +47,24 @@ function canvasTex(size, draw) {
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
+const memo = (f) => { let t = null; return () => (t ??= f()); };
 const TEX = {
-  dot: () => canvasTex(64, (g, s) => {
+  heart: memo(() => canvasTex(64, (g, s) => {
+    g.fillStyle = '#ffffff';
+    g.translate(s / 2, s / 2 + 4);
+    g.beginPath();
+    g.moveTo(0, s * 0.3);
+    g.bezierCurveTo(-s * 0.55, -s * 0.05, -s * 0.25, -s * 0.5, 0, -s * 0.2);
+    g.bezierCurveTo(s * 0.25, -s * 0.5, s * 0.55, -s * 0.05, 0, s * 0.3);
+    g.fill();
+  })),
+  dot: memo(() => canvasTex(64, (g, s) => {
     const gr = g.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
     gr.addColorStop(0, 'rgba(255,255,255,1)');
     gr.addColorStop(0.4, 'rgba(255,255,255,0.8)');
     gr.addColorStop(1, 'rgba(255,255,255,0)');
     g.fillStyle = gr; g.fillRect(0, 0, s, s);
-  }),
+  })),
   petal: () => canvasTex(64, (g, s) => {
     g.translate(s / 2, s / 2); g.rotate(0.6);
     g.fillStyle = '#ffc4d8';
@@ -100,6 +110,9 @@ export class World {
     this.seasonal = { foliage: [], branches: [], snowCaps: [], flowers: [], hills: [] };
     this.lamps = [];
     this.time = 0;
+    this.fx = []; // 폭죽, 하트, 동전 같은 일회성 효과
+    this.benchGroups = [];
+    this.benchSeats = []; // [{bench, x, z, ry}]
 
     this.buildLights();
     this.buildSky();
@@ -338,6 +351,14 @@ export class World {
       this.benchSnow.push(snow);
       this.scene.add(b);
       this.colliders.push({ x: b.position.x, z: b.position.z, r: 1.3 });
+      // 앉을 자리 2개 (분수를 바라봄)
+      b.updateMatrixWorld(true);
+      b.userData.bench = i;
+      this.benchGroups.push(b);
+      for (const sx of [-0.62, 0.62]) {
+        const p = b.localToWorld(new THREE.Vector3(sx, 0, 0.08));
+        this.benchSeats.push({ bench: i, x: p.x, z: p.z, ry: Math.atan2(-b.position.x, -b.position.z) });
+      }
     }
 
     // 가로등
@@ -640,6 +661,7 @@ export class World {
     const P = PALETTE[season];
     const ds = dayState(season, hourOf(now));
     this.dayState = ds;
+    this.isNight = ds.daylight < 0.45;
     const top = new THREE.Color(P.skyTop).lerp(NIGHT_TOP, 1 - ds.daylight);
     const bottom = new THREE.Color(P.skyBottom).lerp(NIGHT_BOTTOM, 1 - ds.daylight).lerp(DUSK, ds.dusk * 0.55);
     this.skyUniforms.top.value.copy(top);
@@ -745,6 +767,158 @@ export class World {
       if (pos[j + 2] - cz > area) pos[j + 2] -= area * 2; else if (pos[j + 2] - cz < -area) pos[j + 2] += area * 2;
     }
     this.particles.geometry.attributes.position.needsUpdate = true;
+
+    // 일회성 효과
+    for (let i = this.fx.length - 1; i >= 0; i--) {
+      const f = this.fx[i];
+      f.t += dt;
+      if (f.update(dt, f.t) === false || f.t > f.life) {
+        this.scene.remove(f.obj);
+        f.obj.traverse?.((o) => { o.geometry?.dispose(); if (o.material && !o.material.userData.shared) o.material.dispose(); });
+        this.fx.splice(i, 1);
+      }
+    }
+  }
+
+  addFx(obj, life, update) {
+    this.scene.add(obj);
+    this.fx.push({ obj, life, update, t: 0 });
+  }
+
+  /** 🎆 폭죽 (두 번 연속으로 터짐) */
+  spawnFirework(x, z) {
+    const burst = (delay, ox, oz, hue) => {
+      const n = IS_MOBILE ? 70 : 130;
+      const pos = new Float32Array(n * 3), col = new Float32Array(n * 3), vel = new Float32Array(n * 3);
+      const c = new THREE.Color();
+      for (let i = 0; i < n; i++) {
+        const u = Math.random() * 2 - 1, th = Math.random() * Math.PI * 2, s = 3 + Math.random() * 1.2;
+        const r = Math.sqrt(1 - u * u);
+        vel.set([Math.cos(th) * r * s, u * s, Math.sin(th) * r * s], i * 3);
+        c.setHSL((hue + Math.random() * 0.12) % 1, 1, this.isNight ? 0.65 : 0.55);
+        col.set([c.r, c.g, c.b], i * 3);
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      // 낮에는 일반 블렌딩(색이 하얗게 날아가지 않게), 밤에는 빛나게
+      const night = this.isNight;
+      const mat = new THREE.PointsMaterial({ size: night ? 0.6 : 0.5, map: TEX.dot(), vertexColors: true, transparent: true, depthWrite: false, blending: night ? THREE.AdditiveBlending : THREE.NormalBlending });
+      const pts = new THREE.Points(geo, mat);
+      pts.position.set(x + ox, 4.6 + Math.random() * 1.2, z + oz);
+      pts.visible = false;
+      pts.frustumCulled = false;
+      // 올라가는 불꽃 꼬리
+      const trail = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 6), new THREE.MeshBasicMaterial({ color: '#fff3c4' }));
+      const y0 = 1.5;
+      const group = new THREE.Group();
+      group.add(pts, trail);
+      this.addFx(group, delay + 2.2, (dt, t) => {
+        if (t < delay) {
+          const k = Math.min(1, t / delay);
+          trail.position.set(x + ox, y0 + (pts.position.y - y0) * (1 - (1 - k) * (1 - k)), z + oz);
+          return;
+        }
+        trail.visible = false;
+        pts.visible = true;
+        const a = geo.attributes.position.array;
+        for (let i = 0; i < n; i++) {
+          vel[i * 3 + 1] -= 3 * dt;
+          vel[i * 3] *= 0.985; vel[i * 3 + 1] *= 0.985; vel[i * 3 + 2] *= 0.985;
+          a[i * 3] += vel[i * 3] * dt; a[i * 3 + 1] += vel[i * 3 + 1] * dt; a[i * 3 + 2] += vel[i * 3 + 2] * dt;
+        }
+        geo.attributes.position.needsUpdate = true;
+        mat.opacity = Math.max(0, 1 - (t - delay) / 2.2);
+      });
+    };
+    const hue = Math.random();
+    burst(0.55, 0, 0, hue);
+    burst(1.0, (Math.random() - 0.5) * 3, (Math.random() - 0.5) * 3, (hue + 0.35) % 1);
+  }
+
+  /** 💕 떠오르는 하트 하나 */
+  spawnHeart(x, y, z, color = '#ff5d8f', scale = 0.45) {
+    const mat = new THREE.SpriteMaterial({ map: TEX.heart(), color, transparent: true, depthWrite: false });
+    const sp = new THREE.Sprite(mat);
+    sp.position.set(x + (Math.random() - 0.5) * 0.4, y, z + (Math.random() - 0.5) * 0.4);
+    sp.scale.setScalar(scale);
+    const ph = Math.random() * 6;
+    this.addFx(sp, 1.8, (dt, t) => {
+      sp.position.y += dt * 0.9;
+      sp.position.x += Math.sin(t * 4 + ph) * dt * 0.3;
+      sp.scale.setScalar(scale * Math.min(1, t * 4));
+      mat.opacity = 1 - Math.max(0, (t - 1.1) / 0.7);
+    });
+  }
+
+  /** ✨ 반짝이 터짐 (하트 주울 때, 동전 퐁당) */
+  spawnSparkle(x, y, z, color = '#ffd84d', n = 24) {
+    const pos = new Float32Array(n * 3), vel = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2, s = 1 + Math.random() * 2;
+      vel.set([Math.cos(a) * s, 2 + Math.random() * 2.5, Math.sin(a) * s], i * 3);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const mat = new THREE.PointsMaterial({ size: 0.3, map: TEX.dot(), color, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
+    const pts = new THREE.Points(geo, mat);
+    pts.position.set(x, y, z);
+    pts.frustumCulled = false;
+    this.addFx(pts, 1, (dt, t) => {
+      const a = geo.attributes.position.array;
+      for (let i = 0; i < n * 3; i += 3) {
+        vel[i + 1] -= 6 * dt;
+        a[i] += vel[i] * dt; a[i + 1] += vel[i + 1] * dt; a[i + 2] += vel[i + 2] * dt;
+      }
+      geo.attributes.position.needsUpdate = true;
+      mat.opacity = 1 - t;
+    });
+  }
+
+  /** 🪙 동전을 분수에 던지기 → 끝나면 onDone */
+  tossCoin(from, onDone) {
+    const coin = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.04, 20),
+      new THREE.MeshStandardMaterial({ color: '#ffcf3f', metalness: 0.8, roughness: 0.25, emissive: '#4a3500' }));
+    const start = new THREE.Vector3(from.x, 1.4, from.z);
+    const ang = Math.random() * Math.PI * 2;
+    const end = new THREE.Vector3(Math.cos(ang) * 2.8, 0.75, Math.sin(ang) * 2.8);
+    const dur = 1.1;
+    this.addFx(coin, dur, (dt, t) => {
+      const k = Math.min(1, t / dur);
+      coin.position.lerpVectors(start, end, k);
+      coin.position.y += Math.sin(k * Math.PI) * 3.5;
+      coin.rotation.x += dt * 14;
+      if (k >= 1) {
+        this.spawnSparkle(end.x, 0.8, end.z, '#bfe8ff', 30);
+        this.spawnSparkle(end.x, 0.9, end.z, '#ffd84d', 12);
+        onDone?.();
+        return false;
+      }
+    });
+  }
+
+  /** 💗 황금 하트 메쉬 (재사용 지오메트리) */
+  makeGoldHeart() {
+    if (!this.goldHeartGeo) {
+      const sh = new THREE.Shape();
+      sh.moveTo(0, -0.5);
+      sh.bezierCurveTo(-0.9, 0.1, -0.5, 0.9, 0, 0.45);
+      sh.bezierCurveTo(0.5, 0.9, 0.9, 0.1, 0, -0.5);
+      this.goldHeartGeo = new THREE.ExtrudeGeometry(sh, { depth: 0.2, bevelEnabled: true, bevelSize: 0.08, bevelThickness: 0.08, bevelSegments: 2 });
+      this.goldHeartGeo.center();
+      this.goldHeartMat = new THREE.MeshStandardMaterial({ color: '#ffc93c', metalness: 0.6, roughness: 0.25, emissive: '#ff7a00', emissiveIntensity: 0.45 });
+      this.goldHeartMat.userData.shared = true;
+    }
+    const m = new THREE.Mesh(this.goldHeartGeo, this.goldHeartMat);
+    m.scale.setScalar(0.55);
+    m.castShadow = true;
+    return m;
+  }
+
+  /** 위치가 충돌체/광장 밖이 아닌지 */
+  isFree(x, z, margin = 0.8) {
+    if (Math.hypot(x, z) > PLAZA_RADIUS - 4) return false;
+    return !this.colliders.some((c) => Math.hypot(x - c.x, z - c.z) < c.r + margin);
   }
 
   render() {

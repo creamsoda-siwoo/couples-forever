@@ -513,12 +513,17 @@ export class Avatar {
     this.rig.position.y = moving ? Math.abs(Math.sin(t * 11)) * 0.06 : Math.sin(t * 2) * 0.015;
     this.rig.rotation.y = 0;
     this.head.rotation.z = moving ? 0 : Math.sin(t * 1.3) * 0.04;
+    if (this.sitting && !moving) { // 벤치에 앉기
+      this.legs[0].rotation.x = this.legs[1].rotation.x = -1.45;
+      this.arms[0].rotation.x = this.arms[1].rotation.x = -0.45;
+      this.rig.position.y = 0.07 + Math.sin(t * 2) * 0.008;
+    }
 
     // 눈 깜빡임 + 표정
     this.blinkIn -= dt;
     if (this.blinkIn <= 0) { this.blinkLeft = 0.13; this.blinkIn = 2.5 + Math.random() * 3.5; }
     if (this.blinkLeft > 0) this.blinkLeft -= dt;
-    const happy = this.emote === 'heart' || this.emote === 'laugh' || this.emote === 'dance' || this.emote === 'hug';
+    const happy = ['heart', 'laugh', 'dance', 'hug', 'firework'].includes(this.emote);
     this.setFace(happy ? 'happy' : this.blinkLeft > 0 ? 'blink' : 'open');
 
     if (this.emote) {
@@ -534,6 +539,9 @@ export class Avatar {
       } else if (this.emote === 'hug') {
         this.arms[0].rotation.x = -1.4; this.arms[1].rotation.x = -1.4;
         this.arms[0].rotation.z = 0.5; this.arms[1].rotation.z = -0.5;
+      } else if (this.emote === 'firework') {
+        this.arms[0].rotation.z = -2.7; this.arms[1].rotation.z = 2.7;
+        this.rig.position.y = Math.abs(Math.sin(e * 6)) * 0.12;
       } else if (this.emote === 'heart' || this.emote === 'laugh') {
         this.rig.position.y = Math.abs(Math.sin(e * 8)) * 0.18;
         this.head.rotation.z = Math.sin(e * 10) * 0.12;

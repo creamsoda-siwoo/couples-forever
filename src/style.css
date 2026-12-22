@@ -246,3 +246,33 @@ button { touch-action: manipulation; }
   .joystick { width: 110px; height: 110px; }
 }
 @keyframes fadeOut { to { opacity: 0; } }
+
+/* ───── 재미 기능 ───── */
+.heart-pill { cursor: pointer; border: 0; font: inherit; color: #c2185b; font-weight: 700; pointer-events: auto; }
+.heart-pill.pop { animation: heartPop .45s ease-out; }
+@keyframes heartPop { 40% { transform: scale(1.3); background: #fff0c4; } }
+.wish-btn { position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(env(safe-area-inset-bottom) + 92px); border: 0; border-radius: 999px; padding: 12px 22px; font: inherit; font-size: 16px; color: #6b4a00; background: linear-gradient(135deg, #ffe58a, #ffc93c); box-shadow: 0 6px 18px rgba(255, 170, 0, .45); cursor: pointer; animation: wishBob 1.6s ease-in-out infinite; z-index: 3; }
+@keyframes wishBob { 50% { transform: translateX(-50%) translateY(-5px); } }
+#hud > .flash { position: fixed; inset: 0; background: #fff; opacity: 0; pointer-events: none; z-index: 50; }
+.flash.on { animation: flash .5s ease-out; }
+@keyframes flash { 0% { opacity: .9; } 100% { opacity: 0; } }
+.photo { width: 100%; border-radius: 10px; box-shadow: 0 6px 20px rgba(0, 0, 0, .15); display: block; margin: 6px 0; }
+a.btn { text-decoration: none; display: inline-grid; place-items: center; }
+.fortune { text-align: center; }
+.fortune-emoji { font-size: 64px; line-height: 1.1; display: inline-block; animation: floaty 1.6s ease-in-out infinite; }
+@keyframes floaty { 50% { transform: translateY(-6px); } }
+.fortune-score { font-family: Jua, sans-serif; font-size: 44px; color: #ff4f81; margin: 2px 0 6px; }
+.fortune-lucky { display: grid; gap: 6px; background: #fff4f8; border-radius: 14px; padding: 10px 12px; margin: 10px 0; }
+.swatch { display: inline-block; width: 14px; height: 14px; border-radius: 50%; vertical-align: -2px; border: 1px solid rgba(0, 0, 0, .15); }
+.compat { margin: 8px 0; }
+.compat-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.compat-score { font-family: Jua, sans-serif; font-size: 26px; color: #ff4f81; }
+.compat .bar { height: 12px; background: #ffe3ec; border-radius: 99px; overflow: hidden; margin: 6px 0; }
+.compat .bar i { display: block; height: 100%; background: linear-gradient(90deg, #ff9ec0, #ff4f81); border-radius: 99px; }
+.rank-list { list-style: none; padding: 0; margin: 8px 0; display: grid; gap: 6px; }
+.rank-list li { display: grid; grid-template-columns: 34px 1fr auto; align-items: center; padding: 8px 12px; background: #fff7fa; border-radius: 12px; }
+.rank-list li.me { background: #ffe3ec; }
+@media (pointer: coarse) {
+  .wish-btn { bottom: calc(env(safe-area-inset-bottom) + 150px); }
+  .emote-bar button { width: 36px; }
+}

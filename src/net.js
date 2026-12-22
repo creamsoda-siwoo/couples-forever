@@ -32,7 +32,7 @@ export class Net {
   connect(profile) {
     const a = Math.random() * Math.PI * 2;
     const r = 14 + Math.random() * 8; // 분수 주변에서 시작
-    this.me = { ...profile, x: Math.cos(a) * r, z: Math.sin(a) * r, ry: 0, moving: false };
+    this.me = { ...profile, x: Math.cos(a) * r, z: Math.sin(a) * r, ry: 0, moving: false, sit: false };
 
     // ── 광장 채널 ──
     const plaza = supabase.channel('cf-plaza', {
@@ -46,6 +46,7 @@ export class Net {
         this.fire('player:move', payload);
       })
       .on('broadcast', { event: 'emote' }, ({ payload }) => this.fire('emote', payload))
+      .on('broadcast', { event: 'heart' }, ({ payload }) => this.fire('heart:taken', payload))
       .on('broadcast', { event: 'update' }, ({ payload }) => {
         if (this.players.has(payload.id)) this.players.set(payload.id, { ...this.players.get(payload.id), ...payload });
         this.fire('player:update', payload);
@@ -83,6 +84,7 @@ export class Net {
       hair_color: m.hair_color, top_color: m.top_color, bottom_color: m.bottom_color, accessory: m.accessory,
       bio: m.bio, partner: m.partner ?? null,
       x: Math.round(m.x * 100) / 100, z: Math.round(m.z * 100) / 100, ry: Math.round((m.ry || 0) * 100) / 100,
+      sit: !!m.sit,
     };
   }
 
@@ -111,16 +113,21 @@ export class Net {
   }
 
   /** 내 위치 전송 (게임 루프에서 최대 10Hz) */
-  move(x, z, ry, moving) {
+  move(x, z, ry, moving, sit = false) {
     if (!this.plaza || !this.me) return;
-    Object.assign(this.me, { x, z, ry, moving });
-    this.plaza.send({ type: 'broadcast', event: 'move', payload: { id: this.uid, x, z, ry, moving } });
+    Object.assign(this.me, { x, z, ry, moving, sit });
+    this.plaza.send({ type: 'broadcast', event: 'move', payload: { id: this.uid, x, z, ry, moving, sit } });
     // 새로 들어온 사람이 내 위치를 알 수 있도록 presence 도 가끔 갱신
     const now = Date.now();
     if (now - this.lastTrack > 3000) {
       this.lastTrack = now;
       this.plaza.track(this.presencePayload());
     }
+  }
+
+  /** 황금 하트를 주웠다고 모두에게 알림 (다른 사람 화면에서도 사라짐) */
+  takeHeart(key) {
+    this.plaza?.send({ type: 'broadcast', event: 'heart', payload: { key, by: this.uid } });
   }
 
   emote(type) {

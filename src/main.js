@@ -4,6 +4,8 @@ import './style.css';
 import { rpc, register, login, logout as signOut, currentSession, supabase } from './api.js';
 import { Net } from './net.js';
 import { enrichCouple } from './couple-math.js';
+import { HeartHunt } from './hearts.js';
+import { fortuneOf, compatibility, composePhoto, todayKey } from './fun.js';
 import { Avatar, DEFAULT_LOOK } from './avatar.js';
 import { World } from './world.js';
 import { Game } from './game.js';
@@ -27,7 +29,7 @@ function h(tag, attrs = {}, ...children) {
 }
 
 const state = { user: null, character: null, couple: null, requests: [], options: null, players: [] };
-let world, game, net;
+let world, game, net, hunt;
 const isMobile = matchMedia('(pointer: coarse)').matches;
 
 // ───────────────────────── 공통 UI ─────────────────────────
@@ -54,7 +56,8 @@ $('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') clos
 const fmtDate = (s) => s.replaceAll('-', '.');
 const dLabel = (n) => (n === 0 ? 'D-DAY' : n > 0 ? `D-${n}` : `D+${-n}`);
 const timeOf = (t) => new Date(t).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
-const dateOf = (t) => new Date(t).toLocaleDateString('ko-KR');const genderIcon = (g) => (g === 'M' ? '👨' : '👩');
+const dateOf = (t) => new Date(t).toLocaleDateString('ko-KR');
+const genderIcon = (g) => (g === 'M' ? '👨' : '👩');
 const CAT_NAMES = { free: '자유', love: '연애상담', date: '데이트코스', question: '질문' };
 
 // ───────────────────────── 로그인 ─────────────────────────
@@ -207,6 +210,8 @@ async function enterPlaza() {
     world.renderer.setAnimationLoop(() => {
       const dt = Math.min(0.05, clock.getDelta());
       game?.update(dt);
+      hunt?.update(dt, game?.myPos);
+      updateWishButton();
       world.update(dt, game?.me?.avatar.group.position);
       world.render();
     });
@@ -247,14 +252,116 @@ function connectNet() {
     onPlayers: (list) => { state.players = list; $('#online-count').textContent = list.length; if (panel === 'people') renderPeople(); },
     onEnter: () => { openChat(); $('#plaza-input').focus(); },
     onTogether: () => renderCoupleMini(),
+    onToast: (t) => toast(t),
     onEmote: (type) => {
       // 애인 옆에서 포옹하면 호감도 +3 (5분에 한 번, DB 가 판정)
       if (type === 'hug' && state.couple && game.partnerDistance() < 3.2) rpc('cf_hug').catch(() => {});
     },
   });
   bindNetEvents();
+  hunt = new HeartHunt(world, net, { onPick: collectHeart });
+  if (import.meta.env.DEV) window.__cf = { game, hunt, world, net }; // 개발 중 테스트용
   net.connect(state.character);
+  rpc('cf_heart_ranking').then((r) => setHeartCount(r.mine)).catch(() => {});
 }
+
+// ───────────────────────── 💗 황금 하트 줍기 ─────────────────────────
+function setHeartCount(n) {
+  state.hearts = n;
+  $('#heart-pill').textContent = `💗 ${n}`;
+}
+async function collectHeart(h) {
+  try {
+    const r = await rpc('cf_collect_heart', { p_slot: h.slot });
+    setHeartCount(r.count);
+    $('#heart-pill').classList.remove('pop'); void $('#heart-pill').offsetWidth; $('#heart-pill').classList.add('pop');
+    if (r.count === 1) toast('💗 황금 하트를 주웠어요! 광장 곳곳에 20초마다 새로 생겨요', 'love');
+    else if (r.count % 10 === 0) toast(`🏆 오늘 하트 ${r.count}개 달성!`, 'love');
+  } catch (e) { toast(e.message); }
+}
+async function openHeartRanking() {
+  let r;
+  try { r = await rpc('cf_heart_ranking'); } catch (e) { toast(e.message); return; }
+  setHeartCount(r.mine);
+  const medal = (i) => ['🥇', '🥈', '🥉'][i] ?? `${i + 1}.`;
+  openModal(
+    h('h3', {}, '👑 오늘의 하트왕'),
+    h('p', { class: 'muted' }, '광장에 떠 있는 황금 하트를 주워 보세요! 커플은 하루 10개까지 호감도도 +1 씩 올라요.'),
+    r.top.length
+      ? h('ol', { class: 'rank-list' }, ...r.top.map((u, i) => h('li', { class: u.id === state.user.id ? 'me' : '' },
+        h('span', {}, medal(i)), h('b', {}, `${genderIcon(u.gender)} ${u.nickname}`), h('span', {}, `💗 ${u.count}`))))
+      : h('p', { class: 'muted' }, '아직 아무도 하트를 줍지 않았어요. 첫 번째 주인공이 되어 보세요!'),
+    h('p', {}, `내 기록: 💗 ${r.mine}개`),
+    h('button', { class: 'btn', onclick: closeModal }, '닫기'),
+  );
+}
+
+// ───────────────────────── 🪙 소원 분수 ─────────────────────────
+let wishing = false;
+function updateWishButton() {
+  const p = game?.myPos;
+  const near = !!p && Math.hypot(p.x, p.z) < 9.5;
+  $('#wish-btn').classList.toggle('hidden', !near || wishing);
+}
+function makeWish() {
+  if (wishing || !game?.me) return;
+  wishing = true;
+  const key = `cf-wish-${state.user.id}-${todayKey()}`;
+  const again = !!localStorage.getItem(key);
+  game.emote('wave');
+  world.tossCoin(game.myPos, () => {
+    localStorage.setItem(key, '1');
+    const f = fortuneOf(state.user.id);
+    setTimeout(() => {
+      wishing = false;
+      openModal(
+        h('div', { class: 'fortune' },
+          h('div', { class: 'fortune-emoji' }, f.emoji),
+          h('h3', {}, again ? '오늘의 연애운 (다시 보기)' : '🪙 퐁당! 오늘의 연애운'),
+          h('div', { class: 'fortune-score' }, `${f.score}점`),
+          h('p', {}, f.text),
+          h('div', { class: 'fortune-lucky' },
+            h('span', {}, '행운의 색 ', h('i', { class: 'swatch', style: `background:${f.color}` }), ` ${f.colorName}`),
+            h('span', {}, `행운의 장소 📍 ${f.spot}`)),
+          h('p', { class: 'muted' }, '연애운은 하루에 한 번 바뀌어요.')),
+        h('button', { class: 'btn primary', onclick: closeModal }, '좋아요!'),
+      );
+    }, 350);
+  });
+}
+$('#wish-btn').addEventListener('click', makeWish);
+
+// ───────────────────────── 📸 커플 사진 ─────────────────────────
+function takePhoto() {
+  if (!world) return;
+  world.render();
+  const now = new Date();
+  const s = SEASONS[seasonOf(now)];
+  const c = state.couple;
+  const title = c ? `${state.character.nickname} ♥ ${c.partner.nickname} · D+${c.dday}` : `${state.character.nickname}의 광장 산책`;
+  const subtitle = `${now.toLocaleDateString('ko-KR')} · ${s.emoji} ${s.name} · Couples Forever`;
+  const photo = composePhoto(world.renderer.domElement, { title, subtitle });
+  const url = photo.toDataURL('image/jpeg', 0.92);
+  const flash = $('#flash');
+  flash.classList.remove('on'); void flash.offsetWidth; flash.classList.add('on');
+  const fileName = `couples-forever-${todayKey()}.jpg`;
+  const shareBtn = h('button', { class: 'btn ghost', onclick: () => photo.toBlob(async (blob) => {
+    const file = new File([blob], fileName, { type: 'image/jpeg' });
+    try { await navigator.share({ files: [file], title: 'Couples Forever' }); } catch { /* 취소 */ }
+  }, 'image/jpeg', 0.92) }, '📤 공유');
+  const canShare = navigator.canShare?.({ files: [new File([new Blob()], fileName, { type: 'image/jpeg' })] });
+  openModal(
+    h('h3', {}, '📸 찰칵!'),
+    h('img', { class: 'photo', src: url, alt: '광장 사진' }),
+    h('p', { class: 'muted' }, c ? '애인과 나란히 서서 찍으면 더 예뻐요 💕' : '친구들과 모여서 찍어 보세요!'),
+    h('div', { class: 'btn-row' },
+      h('a', { class: 'btn primary', href: url, download: fileName }, '💾 저장'),
+      canShare ? shareBtn : null,
+      h('button', { class: 'btn', onclick: closeModal }, '닫기')),
+  );
+}
+$('#photo-btn').addEventListener('click', takePhoto);
+$('#heart-pill').addEventListener('click', openHeartRanking);
 
 async function refreshCouple() {
   state.couple = enrichCouple(await rpc('cf_couple').catch(() => state.couple && null));
@@ -306,7 +413,7 @@ function bindNetEvents() {
     }
     if (reason === 'ended') game?.updateMe({ partner: null });
     if (gained && summary) {
-      const why = { chat: '대화', together: '함께 산책', hug: '포옹', checkin: '출석' }[reason] ?? '';
+      const why = { chat: '대화', together: '함께 산책', hug: '포옹', checkin: '출석', heart: '하트 줍기' }[reason] ?? '';
       if (reason !== 'chat' || summary.affection % 5 === 0) toast(`💗 ${why} 호감도 +${gained}`, 'love');
       if (before && summary.level.level > before.level.level) toast(`🎉 커플 레벨 UP! ${summary.level.emoji} ${summary.level.name}`, 'love');
     }
@@ -358,6 +465,27 @@ $('#plaza-input').addEventListener('keydown', (e) => { if (e.key === 'Escape') e
 $$('.emote-bar button').forEach((b) => b.addEventListener('click', () => game?.emote(b.dataset.emote)));
 
 // ───────────────────────── 프로필 모달 ─────────────────────────
+function compatBox(id, p) {
+  const box = h('div', { class: 'compat' });
+  const run = () => {
+    const c = compatibility(state.user.id, id);
+    fill(box,
+      h('div', { class: 'compat-top' }, h('b', {}, `💞 ${state.character.nickname} × ${p.nickname}`), h('span', { class: 'compat-score' }, '0%')),
+      h('div', { class: 'bar' }, h('i', { style: 'width:0%' })),
+      h('p', { class: 'muted' }, c.msg));
+    const bar = box.querySelector('.bar i'), num = box.querySelector('.compat-score');
+    const t0 = performance.now();
+    const step = (t) => {
+      const k = Math.min(1, (t - t0) / 1200), v = Math.round(c.score * (1 - (1 - k) ** 3));
+      bar.style.width = `${v}%`; num.textContent = `${v}%`;
+      if (k < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  };
+  fill(box, h('button', { class: 'btn ghost', onclick: run }, '💞 궁합 보기'));
+  return box;
+}
+
 async function openProfile(id) {
   if (id === state.user.id) { openCreator(true); return; }
   let p;
@@ -397,6 +525,7 @@ async function openProfile(id) {
       h('h3', {}, p.nickname, ' ', h('small', {}, `💗 ${p.likes}`))),
     p.bio ? h('p', {}, p.bio) : h('p', { class: 'muted' }, '소개가 아직 없어요.'),
     p.likesMe ? h('p', { class: 'muted' }, '💗 이 분이 나에게 호감을 보냈어요!') : null,
+    compatBox(id, p),
     h('div', { class: 'btn-row' },
       likeBtn,
       h('button', { class: 'btn ghost', onclick: () => { closeModal(); openDm({ id, nickname: p.nickname, gender: p.gender }); } }, '💌 1:1 채팅'),
