@@ -89,7 +89,12 @@ const PALETTES = {
   top_color: ['#ff8fb1', '#ffffff', '#ffd23f', '#7bd389', '#5b9bff', '#b28dff', '#ff6b6b', '#2f3542'],
   bottom_color: ['#5b6ee1', '#2f3542', '#c9b79c', '#ff8fb1', '#ffffff', '#6b4a32', '#3fa7a0'],
 };
-const HAIR_NAMES = { short: '숏컷', long: '긴머리', bob: '단발', twin: '양갈래', bun: '똥머리', spiky: '삐죽머리' };
+const HAIR_NAMES = {
+  short: '숏컷', twoblock: '투블럭', comma: '쉼표머리', dandy: '댄디컷', slick: '포마드', curly: '곱슬펌', buzz: '반삭', spiky: '삐죽머리',
+  long: '긴머리', bob: '단발', twin: '양갈래', bun: '똥머리',
+};
+const MALE_HAIR = ['short', 'twoblock', 'comma', 'dandy', 'slick', 'curly', 'buzz', 'spiky'];
+const FEMALE_HAIR = ['long', 'bob', 'twin', 'bun'];
 const ACC_NAMES = { none: '없음', cap: '모자', ribbon: '리본', glasses: '안경', beanie: '비니', flower: '꽃핀', crown: '왕관' };
 
 let look = { ...DEFAULT_LOOK };
@@ -167,7 +172,7 @@ $('#creator-random').addEventListener('click', () => {
     ...look,
     gender: look.gender,
     skin: pick(PALETTES.skin), hair_color: pick(PALETTES.hair_color), top_color: pick(PALETTES.top_color),
-    bottom_color: pick(PALETTES.bottom_color), hair_style: pick(Object.keys(HAIR_NAMES)), accessory: pick(Object.keys(ACC_NAMES)),
+    bottom_color: pick(PALETTES.bottom_color), hair_style: pick(look.gender === 'M' ? MALE_HAIR : FEMALE_HAIR), accessory: pick(Object.keys(ACC_NAMES)),
   };
   refresh();
 });

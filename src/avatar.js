@@ -1,5 +1,6 @@
 // 귀여운 2등신 캐릭터를 기본 도형으로 조립
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 export const DEFAULT_LOOK = {
   gender: 'F',
@@ -14,6 +15,36 @@ export const DEFAULT_LOOK = {
 const mat = (color, opts = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.7, metalness: 0, ...opts });
 const capsule = (r, len, m) => new THREE.Mesh(new THREE.CapsuleGeometry(r, len, 6, 14), m);
 const sphere = (r, m, ws = 20, hs = 16) => new THREE.Mesh(new THREE.SphereGeometry(r, ws, hs), m);
+
+/** 곱슬펌: 작은 구슬 수십 개를 하나의 지오메트리로 합침 (머리마다 재사용) */
+let curlGeo = null;
+function curlGeometry() {
+  if (curlGeo) return curlGeo;
+  const parts = [];
+  const N = 70;
+  for (let i = 0; i < N; i++) {
+    // 피보나치 분포로 머리 윗부분을 고르게 덮기
+    const y = 1 - (i / (N - 1)) * 1.25;
+    if (y < -0.2) continue;
+    const r = Math.sqrt(Math.max(0, 1 - y * y));
+    const th = i * 2.39996;
+    const x = Math.cos(th) * r, z = Math.sin(th) * r;
+    if (y < 0.42 && z > 0.55 && Math.abs(x) < 0.75) continue; // 얼굴 쪽은 비우기
+    const g = new THREE.SphereGeometry(0.085 + (i % 3) * 0.012, 10, 8);
+    g.translate(x * 0.5, y * 0.5 + 0.02, z * 0.5);
+    parts.push(g);
+  }
+  // 이마 위 곱슬 앞머리
+  for (let i = 0; i < 6; i++) {
+    const a = -0.75 + i * 0.3;
+    const g = new THREE.SphereGeometry(0.075, 10, 8);
+    g.translate(Math.sin(a) * 0.43, 0.24 + (i % 2) * 0.03, Math.cos(a) * 0.43);
+    parts.push(g);
+  }
+  curlGeo = mergeGeometries(parts);
+  parts.forEach((g) => g.dispose());
+  return curlGeo;
+}
 
 /** 아래로 갈수록 뾰족해지는 물방울 모양 (앞머리 한 가닥) */
 let lockGeo = null;
@@ -169,7 +200,7 @@ export class Avatar {
 
   dispose() {
     this.rig.traverse((o) => {
-      if (o.geometry && o.geometry !== lockGeo) o.geometry.dispose();
+      if (o.geometry && o.geometry !== lockGeo && o.geometry !== curlGeo) o.geometry.dispose();
       if (o.material) o.material.dispose(); // 얼굴 텍스처는 캐시라 남겨 둠
     });
   }
@@ -274,7 +305,7 @@ export class Avatar {
     for (const s of [-1, 1]) {
       const ear = sphere(0.075, skin, 12, 10);
       ear.scale.set(0.55, 1, 0.7);
-      ear.position.set(s * 0.45, -0.04, -0.02);
+      ear.position.set(s * (F ? 0.43 : 0.475), -0.04, -0.02);
       this.head.add(ear);
     }
     const faceGeo = new THREE.SphereGeometry(FACE_R + 0.003, 40, 32,
@@ -317,30 +348,69 @@ export class Avatar {
       m.lookAt(m.position.clone().multiplyScalar(2).add(H.position).sub(H.position));
       return add(m);
     };
-    const short = style === 'short' || style === 'spiky';
+    const MALE = ['short', 'spiky', 'twoblock', 'comma', 'dandy', 'slick', 'curly', 'buzz'];
+    // 짧게 민 부분: 머리색과 피부색의 중간 (까슬한 느낌)
+    const stubble = mat(new THREE.Color(hairHex).lerp(new THREE.Color(this.look.skin), 0.38), { roughness: 0.95 });
+    const shellM = (r, t0, t1, gap, m) => { const x = shell(r, t0, t1, gap); x.material = m; x.material.side = THREE.DoubleSide; return x; };
+    const male = MALE.includes(style);
+    const lock = (a, e, sx, sy, rz, r = R) => {
+      const b = new THREE.Mesh(lockGeometry(), hair);
+      b.scale.set(sx, sy, 0.5);
+      onHead(b, a, e, r);
+      b.rotateX(0.3);
+      b.rotateZ(rz);
+      return b;
+    };
 
     // 정수리 + 뒷머리
-    shell(R, 0, Math.PI * 0.37);
-    shell(R, Math.PI * 0.36, Math.PI * (short ? 0.66 : 0.72), 2.4);
+    if (style === 'buzz') { // 반삭: 머리에 딱 붙게
+      shellM(0.472, 0, Math.PI * 0.37, 0, stubble);
+      shellM(0.472, Math.PI * 0.36, Math.PI * 0.62, 2.3, stubble);
+    } else if (style === 'twoblock') { // 옆·뒤는 짧게, 윗머리는 풍성하게
+      shellM(0.474, Math.PI * 0.3, Math.PI * 0.62, 2.4, stubble);
+      shell(0.505, 0, Math.PI * 0.33);
+    } else if (style === 'slick') { // 이마가 드러나도록 헤어라인을 높게
+      shell(R, 0, Math.PI * 0.3);
+      shell(R, Math.PI * 0.29, Math.PI * 0.66, 2.4);
+    } else {
+      shell(R, 0, Math.PI * 0.37);
+      shell(R, Math.PI * 0.36, Math.PI * (male ? 0.66 : 0.72), 2.4);
+    }
 
     // 앞머리
-    if (short) {
-      for (let i = 0; i < 6; i++) {
-        const a = -0.8 + i * 0.32;
-        const b = new THREE.Mesh(lockGeometry(), hair);
-        b.scale.set(1.2, 1.25 + (i % 2) * 0.2, 0.5);
-        onHead(b, a, 0.53);
-        b.rotateX(0.3);
-        b.rotateZ(-0.6); // 옆으로 넘긴 앞머리
+    if (style === 'short' || style === 'spiky') { // 옆으로 넘긴 앞머리
+      for (let i = 0; i < 6; i++) lock(-0.8 + i * 0.32, 0.53, 1.2, 1.25 + (i % 2) * 0.2, -0.6);
+    } else if (style === 'twoblock') { // 내린 앞머리를 살짝 한쪽으로
+      for (let i = 0; i < 7; i++) {
+        const a = -0.78 + i * 0.26;
+        lock(a, 0.56, 1.1, 1.55 + (i % 2 ? -0.15 : 0.1), -0.25 - a * 0.1, 0.51);
       }
-    } else {
+    } else if (style === 'dandy') { // 가지런히 내린 댄디컷
+      for (let i = 0; i < 8; i++) {
+        const a = -0.86 + i * 0.246;
+        lock(a, 0.55 - Math.abs(a) * 0.04, 1.05, 1.42 + (i % 2 ? -0.08 : 0), -a * 0.15);
+      }
+    } else if (style === 'comma') { // 쉼표머리: 한쪽으로 넘기고 끝을 C자로 말기
+      for (let i = 0; i < 6; i++) lock(-0.85 + i * 0.27, 0.55, 1.15, 1.5 + (i % 2) * 0.12, 0.5);
+      const curl = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.034, 8, 18, Math.PI * 1.5), hair);
+      onHead(curl, 0.62, 0.3, R + 0.02);
+      curl.rotateZ(1.2);
+    } else if (style === 'slick') { // 포마드: 앞머리를 세워 뒤로 넘긴 볼륨
+      const quiff = capsule(0.17, 0.32, hair);
+      quiff.rotation.x = Math.PI / 2 + 0.3;
+      quiff.scale.set(1.65, 1, 1);
+      quiff.position.set(0.03, 0.37, 0.06);
+      add(quiff);
+      const front = sphere(0.17, hair, 20, 14);
+      front.scale.set(1.6, 0.95, 0.9);
+      front.position.set(0.03, 0.4, 0.25);
+      add(front);
+    } else if (style === 'curly') {
+      add(new THREE.Mesh(curlGeometry(), hair));
+    } else if (style !== 'buzz') { // 여자 머리: 풀뱅
       for (let i = 0; i < 9; i++) {
         const a = -0.96 + i * 0.24;
-        const b = new THREE.Mesh(lockGeometry(), hair);
-        b.scale.set(1.0, 1.5 + (i % 2 ? -0.25 : 0.1), 0.5);
-        onHead(b, a, 0.55 - Math.abs(a) * 0.05);
-        b.rotateX(0.3);
-        b.rotateZ(-a * 0.4);
+        lock(a, 0.55 - Math.abs(a) * 0.05, 1.0, 1.5 + (i % 2 ? -0.25 : 0.1), -a * 0.4);
       }
     }
 
@@ -349,7 +419,7 @@ export class Avatar {
       new THREE.SphereGeometry(R + 0.006, 36, 3, Math.PI / 2 - 1.3, 2.6, Math.PI * 0.2, 0.09),
       mat(shade(hairHex, 0.2), { roughness: 0.25, transparent: true, opacity: 0.4, depthWrite: false }),
     );
-    add(sheen);
+    if (style !== 'buzz' && style !== 'curly') add(sheen);
 
     const sideLocks = (len, y, r = 0.08) => {
       for (const s of [-1, 1]) {
@@ -398,7 +468,7 @@ export class Avatar {
         add(spike);
       }
     }
-    if (short) { // 구레나룻
+    if (male && style !== 'buzz' && style !== 'twoblock') { // 구레나룻
       for (const s of [-1, 1]) {
         const sb = capsule(0.06, 0.08, hair);
         sb.position.set(s * 0.43, 0.02, 0.06);
