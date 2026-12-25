@@ -91,10 +91,11 @@ const PALETTES = {
 };
 const HAIR_NAMES = {
   short: '숏컷', twoblock: '투블럭', comma: '쉼표머리', dandy: '댄디컷', slick: '포마드', curly: '곱슬펌', buzz: '반삭', spiky: '삐죽머리',
-  long: '긴머리', bob: '단발', twin: '양갈래', bun: '똥머리',
+  long: '긴머리', wave: '웨이브', hime: '히메컷', ponytail: '포니테일', braid: '땋은머리', bob: '단발', pixie: '픽시컷',
+  twin: '양갈래', bun: '똥머리', spacebun: '양쪽 똥머리',
 };
 const MALE_HAIR = ['short', 'twoblock', 'comma', 'dandy', 'slick', 'curly', 'buzz', 'spiky'];
-const FEMALE_HAIR = ['long', 'bob', 'twin', 'bun'];
+const FEMALE_HAIR = ['long', 'wave', 'hime', 'ponytail', 'braid', 'bob', 'pixie', 'twin', 'bun', 'spacebun'];
 const ACC_NAMES = { none: '없음', cap: '모자', ribbon: '리본', glasses: '안경', beanie: '비니', flower: '꽃핀', crown: '왕관' };
 
 let look = { ...DEFAULT_LOOK };
